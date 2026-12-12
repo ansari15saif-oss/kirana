@@ -40,3 +40,22 @@ button.sm{padding:7px 12px;font-size:14px}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .btns button{flex:1}
 .toast{position:fixed;top:70px;left:50%;transform:translateX(-50%);background:var(--y);color:#2b2100;padding:12px 18px;border-radius:10px;font-weight:700;z-index:9}
+.ic{font-size:28px;margin-right:10px;line-height:1}
+.pi{display:flex;align-items:center;min-width:0}
+button:disabled{opacity:.35}
+.low{color:var(--r);font-weight:600}
+.grid3{display:grid;grid-template-columns:70px 1fr 1fr;gap:8px;margin-top:8px}
+.grid3 label{font-size:12px;color:var(--m)}
+.grid3 input{margin:2px 0 0;padding:10px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.chip{background:var(--card);color:var(--t);border:1.5px solid var(--l);padding:6px 10px;font-size:20px}
+.chips.r button{font-size:14px}
+.chips.r button.on{background:var(--g);color:#fff;border-color:var(--g)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}
+.stat{background:var(--card);border:1px solid var(--l);border-radius:12px;padding:14px}
+.stat b{font-size:24px;display:block;color:var(--g)}
+@media (prefers-color-scheme:dark){.stat b{color:#6fd39a}}
+.stat span{font-size:13px;color:var(--m)}
+h3{font-size:16px;margin:16px 0 8px}
+.dates{display:flex;gap:8px}.dates input{margin-bottom:10px}
+.tabs button{padding:10px 4px;font-size:14px}

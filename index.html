@@ -63,11 +63,13 @@
 
 <script type="module">
 import {db,fs,SHOP_WA,NTFY_TOPIC,esc,rs,tenDigit} from "./common.js";
+import {guessIcon} from "./icons.js";
 const $=id=>document.getElementById(id);
 let me=null, products=[], cart={}, lastMsg="", unsubO=null;
-
 const views=["loginV","shopV","cartV","doneV","ordersV"];
 const show=v=>views.forEach(x=>$(x).classList.toggle("hide",x!==v));
+const avail=p=>p.inStock===false?0:(typeof p.stock==="number"?Math.max(p.stock,0):Infinity);
+const icon=p=>p.icon||guessIcon(p.name);
 
 // ---- Login ----
 async function login(phone){
@@ -97,6 +99,7 @@ function startShop(){
   show("shopV");
   fs.onSnapshot(fs.collection(db,"products"),s=>{
     products=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
+    products.forEach(p=>{const a=avail(p); if(cart[p.id]>a){ if(a===0) delete cart[p.id]; else cart[p.id]=a; }});
     renderList();
   });
 }
@@ -104,10 +107,11 @@ function renderList(){
   const q=$("q").value.trim().toLowerCase();
   const rows=products.filter(p=>p.name.toLowerCase().includes(q));
   $("list").innerHTML=rows.length?rows.map(p=>{
-    const n=cart[p.id]||0, out=p.inStock===false;
+    const n=cart[p.id]||0, a=avail(p), out=a===0;
+    const left=(a!==Infinity&&a>0&&a<=5)?` · Sirf ${a} bacha`:"";
     return `<div class="card row ${out?"out":""}">
-      <div><div class="name">${esc(p.name)}</div><div class="sub"><span class="price">${rs(p.price)}</span> / ${esc(p.unit)}${out?" · Khatam":""}</div></div>
-      ${out?"":`<div class="qty">${n?`<button data-m="${p.id}">−</button><b>${n}</b>`:""}<button data-p="${p.id}">+</button></div>`}
+      <div class="pi"><span class="ic">${icon(p)}</span><div><div class="name">${esc(p.name)}</div><div class="sub"><span class="price">${rs(p.price)}</span> / ${esc(p.unit)}${out?" · Khatam":left}</div></div></div>
+      ${out?"":`<div class="qty">${n?`<button data-m="${p.id}">−</button><b>${n}</b>`:""}<button data-p="${p.id}" ${n>=a?"disabled":""}>+</button></div>`}
     </div>`}).join(""):`<div class="empty">Abhi koi item nahi mila.</div>`;
   const cnt=Object.values(cart).reduce((a,b)=>a+b,0);
   const tot=products.reduce((a,p)=>a+(cart[p.id]||0)*p.price,0);
@@ -117,19 +121,20 @@ function renderList(){
 }
 $("q").oninput=renderList;
 $("list").onclick=e=>{
-  const p=e.target.dataset.p, m=e.target.dataset.m;
-  if(p) cart[p]=(cart[p]||0)+1;
+  const b=e.target.closest("button"); if(!b) return;
+  const p=b.dataset.p, m=b.dataset.m;
+  if(p){const pr=products.find(x=>x.id===p); if((cart[p]||0)<avail(pr)) cart[p]=(cart[p]||0)+1;}
   if(m){cart[m]=(cart[m]||0)-1; if(cart[m]<=0) delete cart[m];}
   if(p||m) renderList();
 };
 
 // ---- Cart ----
-function cartItems(){return products.filter(p=>cart[p.id]).map(p=>({name:p.name,unit:p.unit,price:p.price,qty:cart[p.id]}));}
+function cartItems(){return products.filter(p=>cart[p.id]).map(p=>({id:p.id,icon:icon(p),name:p.name,unit:p.unit,price:p.price,qty:cart[p.id]}));}
 $("cartBtn").onclick=()=>{renderCart();show("cartV");};
 $("backBtn").onclick=()=>show("shopV");
 function renderCart(){
   const items=cartItems(), tot=items.reduce((a,i)=>a+i.qty*i.price,0);
-  $("cartList").innerHTML=items.map(i=>`<div class="card row"><div><div class="name">${esc(i.name)}</div><div class="sub">${i.qty} × ${rs(i.price)} / ${esc(i.unit)}</div></div><div class="price">${rs(i.qty*i.price)}</div></div>`).join("");
+  $("cartList").innerHTML=items.map(i=>`<div class="card row"><div class="pi"><span class="ic">${i.icon}</span><div><div class="name">${esc(i.name)}</div><div class="sub">${i.qty} × ${rs(i.price)} / ${esc(i.unit)}</div></div></div><div class="price">${rs(i.qty*i.price)}</div></div>`).join("");
   $("grand").textContent=rs(tot);
   $("addr").textContent="Pata: "+(me.address||"-");
 }
@@ -138,12 +143,28 @@ $("placeBtn").onclick=async()=>{
   const total=items.reduce((a,i)=>a+i.qty*i.price,0);
   $("placeBtn").disabled=true; $("placeBtn").textContent="Order bhej rahe hain...";
   try{
-    await fs.addDoc(fs.collection(db,"orders"),{phone:me.phone,name:me.name,address:me.address||"",items,total,status:"new",createdAt:fs.serverTimestamp()});
-    const lines=items.map(i=>`• ${i.name} - ${i.qty} ${i.unit} = ${rs(i.qty*i.price)}`).join("\n");
+    await fs.runTransaction(db,async tx=>{
+      const refs=items.map(i=>fs.doc(db,"products",i.id));
+      const snaps=await Promise.all(refs.map(r=>tx.get(r)));
+      snaps.forEach((s,k)=>{
+        const d=s.data();
+        if(!s.exists()||d.inStock===false) throw new Error("OUT|"+items[k].name);
+        if(typeof d.stock==="number"&&d.stock<items[k].qty) throw new Error("LOW|"+items[k].name+"|"+d.stock);
+      });
+      snaps.forEach((s,k)=>{ if(typeof s.data().stock==="number") tx.update(refs[k],{stock:s.data().stock-items[k].qty}); });
+      tx.set(fs.doc(fs.collection(db,"orders")),{phone:me.phone,name:me.name,address:me.address||"",items,total,status:"new",createdAt:fs.serverTimestamp()});
+    });
+    const lines=items.map(i=>`${i.icon} ${i.name} - ${i.qty} ${i.unit} = ${rs(i.qty*i.price)}`).join("\n");
     lastMsg=`Naya order\nNaam: ${me.name}\nMobile: ${me.phone}\n\n${lines}\n\nTotal: ${rs(total)}`;
     fetch("https://ntfy.sh/"+NTFY_TOPIC,{method:"POST",body:`${me.name} ka order - ${rs(total)}\n${lines}`}).catch(()=>{});
     cart={}; renderList(); show("doneV");
-  }catch(x){alert("Order nahi gaya. Internet check karke dobara dabao.");}
+  }catch(x){
+    const m=String(x.message||"").split("|");
+    if(m[0].endsWith("OUT")) alert(m[1]+" khatam ho gaya hai. Cart se hata do.");
+    else if(m[0].endsWith("LOW")) alert(m[1]+" sirf "+m[2]+" bacha hai. Quantity kam karo.");
+    else alert("Order nahi gaya. Internet check karke dobara dabao.");
+    renderCart();
+  }
   $("placeBtn").disabled=false; $("placeBtn").textContent="Order karo";
 };
 $("waBtn").onclick=()=>window.open(`https://wa.me/${SHOP_WA}?text=${encodeURIComponent(lastMsg)}`,"_blank");
@@ -155,11 +176,11 @@ $("ordersBtn").onclick=()=>{
   if(unsubO) unsubO();
   unsubO=fs.onSnapshot(fs.query(fs.collection(db,"orders"),fs.where("phone","==",me.phone)),s=>{
     const rows=s.docs.map(d=>d.data()).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
-    const T={new:["Taiyaar ho raha hai","t-new"],ready:["Taiyaar hai, store se le jao","t-ready"],done:["Mil gaya","t-done"]};
+    const T={new:["Taiyaar ho raha hai","t-new"],ready:["Taiyaar hai, store se le jao","t-ready"],done:["Mil gaya","t-done"],cancelled:["Cancel","t-done"]};
     $("olist").innerHTML=rows.length?rows.map(o=>{
       const t=T[o.status]||T.new, d=o.createdAt?new Date(o.createdAt.seconds*1000).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}):"";
       return `<div class="card"><div class="row"><span class="tag ${t[1]}">${t[0]}</span><span class="sub">${d}</span></div>
-      <div class="items">${o.items.map(i=>`${esc(i.name)} × ${i.qty}`).join("<br>")}</div><div class="price">${rs(o.total)}</div></div>`}).join(""):`<div class="empty">Abhi koi order nahi.</div>`;
+      <div class="items">${o.items.map(i=>`${i.icon||""} ${esc(i.name)} × ${i.qty}`).join("<br>")}</div><div class="price">${rs(o.total)}</div></div>`}).join(""):`<div class="empty">Abhi koi order nahi.</div>`;
   });
 };
 $("back2Btn").onclick=()=>show("shopV");

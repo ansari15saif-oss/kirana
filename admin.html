@@ -25,6 +25,7 @@
     <div class="tabs">
       <button data-t="orders" class="on">Orders</button>
       <button data-t="items">Items</button>
+      <button data-t="sales">Sales</button>
       <button data-t="custs">Customers</button>
     </div>
 
@@ -32,11 +33,25 @@
 
     <section id="items" class="hide">
       <div class="card">
-        <input id="iname" placeholder="Item ka naam (jaise Aata)">
-        <div class="row" style="gap:8px"><input id="iprice" type="number" inputmode="decimal" placeholder="Rate ₹"><input id="iunit" placeholder="Unit (kg, packet)"></div>
+        <p class="sub" style="margin-bottom:6px">Icon chuno (khali chhodo to naam se khud lag jayega)</p>
+        <div class="chips" id="chips"></div>
+        <div class="row" style="gap:8px"><input id="iicon" placeholder="Icon" style="width:80px;flex:none"><input id="iname" placeholder="Item ka naam (jaise Aata)"></div>
+        <div class="row" style="gap:8px"><input id="iprice" type="number" inputmode="decimal" placeholder="Rate ₹"><input id="iunit" placeholder="Unit (kg, packet)"><input id="istock" type="number" inputmode="numeric" placeholder="Stock"></div>
         <button class="full" id="addItem">Item jodo</button>
       </div>
       <div id="ilist"></div>
+    </section>
+
+    <section id="sales" class="hide">
+      <div class="chips r" id="rng">
+        <button data-r="today" class="on">Aaj</button><button data-r="yest">Kal</button><button data-r="7">7 din</button><button data-r="month">Is mahine</button><button data-r="custom">Date chuno</button>
+      </div>
+      <div class="dates hide" id="custom"><input id="d1" type="date"><input id="d2" type="date"></div>
+      <div class="stats" id="stats"></div>
+      <h3>Item ke hisaab se</h3>
+      <div id="byItem"></div>
+      <h3 id="dayH">Din ke hisaab se</h3>
+      <div id="byDay"></div>
     </section>
 
     <section id="custs" class="hide">
@@ -52,9 +67,13 @@
 </div>
 
 <script type="module">
-import {db,fs,ADMIN_PIN,NTFY_TOPIC,esc,rs,tenDigit} from "./common.js";
+import {db,fs,ADMIN_PIN,esc,rs,tenDigit} from "./common.js";
+import {guessIcon,EMOJIS} from "./icons.js";
 const $=id=>document.getElementById(id);
 const toast=m=>{const t=document.createElement("div");t.className="toast";t.textContent=m;document.body.appendChild(t);setTimeout(()=>t.remove(),2500);};
+const icon=p=>p.icon||guessIcon(p.name);
+const fmt=d=>d.toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"});
+let ORDERS=[], PRODS=[], range="today";
 
 // ---- PIN ----
 function enter(){ $("pinV").classList.add("hide"); $("adminV").classList.remove("hide"); start(); }
@@ -64,7 +83,7 @@ if(localStorage.getItem("adm")==="1") enter();
 // ---- Tabs ----
 document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on",x===b));
-  ["orders","items","custs"].forEach(t=>$(t).classList.toggle("hide",t!==b.dataset.t));
+  ["orders","items","sales","custs"].forEach(t=>$(t).classList.toggle("hide",t!==b.dataset.t));
 });
 
 // ---- Sound ----
@@ -72,74 +91,164 @@ let ctx=null;
 $("soundBtn").onclick=()=>{ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();beep();$("soundBtn").textContent="Awaaz chalu hai";};
 function beep(){ if(!ctx) return; [0,.25,.5].forEach(d=>{const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=880;o.connect(g);g.connect(ctx.destination);g.gain.setValueAtTime(.3,ctx.currentTime+d);o.start(ctx.currentTime+d);o.stop(ctx.currentTime+d+.15);}); }
 
+// ---- Render: orders ----
+function renderOrders(){
+  const rank={new:0,ready:1,done:2,cancelled:3};
+  const rows=[...ORDERS].sort((a,b)=>((rank[a.status]??0)-(rank[b.status]??0))||((b.createdAt?.seconds||0)-(a.createdAt?.seconds||0)));
+  $("cnt").textContent=rows.filter(r=>r.status==="new").length+" naye order";
+  $("orders").innerHTML=rows.length?rows.map(o=>{
+    const T={new:["Naya","t-new"],ready:["Ready","t-ready"],done:["Ho gaya","t-done"],cancelled:["Cancel","t-done"]}[o.status]||["Naya","t-new"];
+    const d=o.createdAt?fmt(new Date(o.createdAt.seconds*1000)):"";
+    return `<div class="card"><div class="row"><span class="tag ${T[1]}">${T[0]}</span><span class="sub">${d}</span></div>
+      <div class="name" style="margin-top:8px">${esc(o.name)} · ${esc(o.phone)}</div>
+      <div class="sub">${esc(o.address)}</div>
+      <div class="items">${o.items.map(i=>`${i.icon||""} ${esc(i.name)} — ${i.qty} ${esc(i.unit)}`).join("<br>")}</div>
+      <div class="price">${rs(o.total)}</div>
+      <div class="btns">
+        ${o.status==="new"?`<button data-ready="${o.id}">Ready — customer ko batao</button>`:""}
+        ${o.status==="ready"?`<button class="sec" data-ready="${o.id}">Message dobara bhejo</button><button data-done="${o.id}">Customer le gaya</button>`:""}
+        ${o.status==="new"||o.status==="ready"?`<button class="red sm" data-cancel="${o.id}" style="flex:none">Cancel</button>`:""}
+        ${o.status==="done"||o.status==="cancelled"?`<button class="red sm" data-del="${o.id}">Hatao</button>`:""}
+      </div></div>`}).join(""):`<div class="empty">Abhi koi order nahi aaya.</div>`;
+}
+
+// ---- Render: items ----
+function renderItems(){
+  $("ilist").innerHTML=PRODS.length?PRODS.map(p=>{
+    const has=typeof p.stock==="number", low=has&&p.stock<=5;
+    return `<div class="card ${p.inStock===false?"out":""}">
+      <div class="row"><div class="pi"><span class="ic">${icon(p)}</span><div><div class="name">${esc(p.name)}</div><div class="sub">per ${esc(p.unit)}</div></div></div>
+        <div class="${low?"low":"sub"}">${has?`Bacha: ${p.stock}`:"Stock set nahi"}</div></div>
+      <div class="grid3">
+        <label>Icon<input data-icon value="${esc(p.icon||"")}" placeholder="${icon(p)}"></label>
+        <label>Rate ₹<input type="number" inputmode="decimal" data-price value="${p.price}"></label>
+        <label>Stock<input type="number" inputmode="numeric" data-stock value="${has?p.stock:""}"></label>
+      </div>
+      <div class="btns">
+        <button class="sm" data-save="${p.id}">Save</button>
+        <button class="sm sec" data-stock="${p.id}">${p.inStock===false?"Chalu karo":"Band karo"}</button>
+        <button class="sm red" data-delp="${p.id}" style="flex:none">✕</button>
+      </div></div>`}).join(""):`<div class="empty">Pehla item jodo.</div>`;
+}
+
+// ---- Render: sales ----
+function bounds(){
+  const n=new Date(), s=new Date(n.getFullYear(),n.getMonth(),n.getDate()), D=864e5;
+  if(range==="today") return [s,new Date(+s+D)];
+  if(range==="yest") return [new Date(+s-D),s];
+  if(range==="7") return [new Date(+s-6*D),new Date(+s+D)];
+  if(range==="month") return [new Date(n.getFullYear(),n.getMonth(),1),new Date(+s+D)];
+  const a=$("d1").value, b=$("d2").value;
+  const A=a?new Date(a+"T00:00:00"):new Date(0), B=b?new Date(b+"T00:00:00"):s;
+  return [A,new Date(+B+D)];
+}
+function renderSales(){
+  const [A,B]=bounds();
+  const rows=ORDERS.filter(o=>o.status!=="cancelled"&&o.createdAt&&(t=>t>=A&&t<B)(new Date(o.createdAt.seconds*1000)));
+  const income=rows.reduce((a,o)=>a+o.total,0);
+  const items={}, days={};
+  let qtyAll=0;
+  rows.forEach(o=>{
+    o.items.forEach(i=>{
+      const k=i.name+"|"+i.unit;
+      items[k]=items[k]||{name:i.name,unit:i.unit,icon:i.icon,qty:0,amt:0};
+      items[k].qty+=i.qty; items[k].amt+=i.qty*i.price; qtyAll+=i.qty;
+    });
+    const d=new Date(o.createdAt.seconds*1000), key=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+    days[key]=days[key]||{d,amt:0,n:0}; days[key].amt+=o.total; days[key].n++;
+  });
+  $("stats").innerHTML=`<div class="stat"><b>${rs(income)}</b><span>Kul kamai</span></div><div class="stat"><b>${rows.length}</b><span>Order</span></div>`;
+  const list=Object.values(items).sort((a,b)=>b.amt-a.amt);
+  $("byItem").innerHTML=list.length?list.map(i=>{
+    const p=PRODS.find(x=>x.name===i.name), left=p&&typeof p.stock==="number"?`Bacha: ${p.stock} ${esc(i.unit)}`:"Stock set nahi";
+    return `<div class="card row"><div class="pi"><span class="ic">${i.icon||(p?icon(p):guessIcon(i.name))}</span><div><div class="name">${esc(i.name)}</div><div class="sub">${i.qty} ${esc(i.unit)} bika · ${left}</div></div></div><div class="price">${rs(i.amt)}</div></div>`}).join(""):`<div class="empty">Is samay me koi bikri nahi hui.</div>`;
+  const dl=Object.keys(days).sort().reverse();
+  $("dayH").classList.toggle("hide",range==="today"||range==="yest");
+  $("byDay").classList.toggle("hide",range==="today"||range==="yest");
+  $("byDay").innerHTML=dl.map(k=>`<div class="card row"><div><div class="name">${days[k].d.toLocaleDateString("en-IN",{weekday:"short",day:"numeric",month:"short"})}</div><div class="sub">${days[k].n} order</div></div><div class="price">${rs(days[k].amt)}</div></div>`).join("");
+}
+$("rng").onclick=e=>{
+  const r=e.target.dataset.r; if(!r) return;
+  range=r;
+  document.querySelectorAll("#rng button").forEach(b=>b.classList.toggle("on",b.dataset.r===r));
+  $("custom").classList.toggle("hide",r!=="custom");
+  renderSales();
+};
+$("d1").onchange=$("d2").onchange=renderSales;
+
+// ---- Live data ----
 function start(){
-  // Orders
   let first=true;
   fs.onSnapshot(fs.collection(db,"orders"),s=>{
     if(!first) s.docChanges().forEach(c=>{ if(c.type==="added"&&!c.doc.metadata.hasPendingWrites){beep();toast("Naya order aaya!");} });
     first=false;
-    const rank={new:0,ready:1,done:2};
-    const rows=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(rank[a.status]-rank[b.status])||((b.createdAt?.seconds||0)-(a.createdAt?.seconds||0)));
-    $("cnt").textContent=rows.filter(r=>r.status==="new").length+" naye order";
-    $("orders").innerHTML=rows.length?rows.map(o=>{
-      const T={new:["Naya","t-new"],ready:["Ready","t-ready"],done:["Ho gaya","t-done"]}[o.status]||["Naya","t-new"];
-      const d=o.createdAt?new Date(o.createdAt.seconds*1000).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}):"";
-      return `<div class="card"><div class="row"><span class="tag ${T[1]}">${T[0]}</span><span class="sub">${d}</span></div>
-        <div class="name" style="margin-top:8px">${esc(o.name)} · ${esc(o.phone)}</div>
-        <div class="sub">${esc(o.address)}</div>
-        <div class="items">${o.items.map(i=>`${esc(i.name)} — ${i.qty} ${esc(i.unit)}`).join("<br>")}</div>
-        <div class="price">${rs(o.total)}</div>
-        <div class="btns">
-          ${o.status==="new"?`<button data-ready="${o.id}">Ready — customer ko batao</button>`:""}
-          ${o.status==="ready"?`<button class="sec" data-ready="${o.id}">Message dobara bhejo</button><button data-done="${o.id}">Customer le gaya</button>`:""}
-          ${o.status!=="done"?"":`<button class="red sm" data-del="${o.id}">Hatao</button>`}
-        </div></div>`}).join(""):`<div class="empty">Abhi koi order nahi aaya.</div>`;
-    window._orders=Object.fromEntries(rows.map(r=>[r.id,r]));
+    ORDERS=s.docs.map(d=>({id:d.id,...d.data()}));
+    renderOrders(); renderSales();
   });
-  // Products
   fs.onSnapshot(fs.collection(db,"products"),s=>{
-    const rows=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
-    $("ilist").innerHTML=rows.length?rows.map(p=>`<div class="card ${p.inStock===false?"out":""}">
-      <div class="row"><div class="name">${esc(p.name)}</div><div class="sub">per ${esc(p.unit)}</div></div>
-      <div class="row" style="margin-top:8px;gap:8px">
-        <input type="number" inputmode="decimal" value="${p.price}" data-price="${p.id}" style="margin:0">
-        <button class="sm" data-save="${p.id}">Rate save</button>
-        <button class="sm sec" data-stock="${p.id}">${p.inStock===false?"Stock me karo":"Khatam karo"}</button>
-        <button class="sm red" data-delp="${p.id}">✕</button>
-      </div></div>`).join(""):`<div class="empty">Pehla item jodo.</div>`;
-    window._prods=Object.fromEntries(rows.map(r=>[r.id,r]));
+    PRODS=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
+    if(!$("ilist").contains(document.activeElement)) renderItems();
+    renderSales();
   });
-  // Customers
   fs.onSnapshot(fs.collection(db,"customers"),s=>{
     const rows=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
     $("clist").innerHTML=rows.length?rows.map(c=>`<div class="card row"><div><div class="name">${esc(c.name)}</div><div class="sub">${esc(c.id)} · ${esc(c.address||"")}</div></div><button class="sm red" data-delc="${c.id}">✕</button></div>`).join(""):`<div class="empty">Pehla customer jodo.</div>`;
   });
 }
 
-// ---- Actions ----
+// ---- Order actions ----
+async function cancelOrder(id){
+  await fs.runTransaction(db,async tx=>{
+    const oref=fs.doc(db,"orders",id), os=await tx.get(oref), o=os.data();
+    if(o.status==="cancelled") return;
+    const refs=o.items.filter(i=>i.id).map(i=>({ref:fs.doc(db,"products",i.id),qty:i.qty}));
+    const snaps=await Promise.all(refs.map(r=>tx.get(r.ref)));
+    snaps.forEach((s,k)=>{ if(s.exists()&&typeof s.data().stock==="number") tx.update(refs[k].ref,{stock:s.data().stock+refs[k].qty}); });
+    tx.update(oref,{status:"cancelled"});
+  });
+}
 $("orders").onclick=async e=>{
-  const r=e.target.dataset.ready, d=e.target.dataset.done, x=e.target.dataset.del;
+  const b=e.target.closest("button"); if(!b) return;
+  const {ready:r,done:d,del:x,cancel:c}=b.dataset;
   if(r){
-    const o=window._orders[r];
+    const o=ORDERS.find(z=>z.id===r);
     await fs.updateDoc(fs.doc(db,"orders",r),{status:"ready"});
     const msg=`Namaste ${o.name}, aapka saaman taiyaar hai. Kripya store se collect kar lein. Total: ${rs(o.total)}`;
     window.open(`https://wa.me/91${tenDigit(o.phone)}?text=${encodeURIComponent(msg)}`,"_blank");
   }
   if(d) await fs.updateDoc(fs.doc(db,"orders",d),{status:"done"});
-  if(x && confirm("Ye order hatao?")) await fs.deleteDoc(fs.doc(db,"orders",x));
+  if(c && confirm("Order cancel karein? Stock wapas jud jayega aur sales me nahi gina jayega.")){await cancelOrder(c);toast("Order cancel ho gaya");}
+  if(x && confirm("Ye order hamesha ke liye hatao? Sales se bhi hat jayega.")) await fs.deleteDoc(fs.doc(db,"orders",x));
 };
+
+// ---- Items ----
+$("chips").innerHTML=EMOJIS.map(e=>`<button type="button" class="chip" data-e="${e}">${e}</button>`).join("");
+$("chips").onclick=e=>{const v=e.target.dataset.e; if(v) $("iicon").value=v;};
 $("addItem").onclick=async()=>{
   const name=$("iname").value.trim(), price=parseFloat($("iprice").value), unit=$("iunit").value.trim()||"piece";
+  const sv=$("istock").value.trim(), stock=sv===""?null:parseInt(sv);
   if(!name||isNaN(price)) return toast("Naam aur rate daalo");
-  await fs.addDoc(fs.collection(db,"products"),{name,price,unit,inStock:true});
-  $("iname").value=$("iprice").value=$("iunit").value=""; toast("Item jud gaya");
+  await fs.addDoc(fs.collection(db,"products"),{name,price,unit,stock,icon:$("iicon").value.trim()||guessIcon(name),inStock:true});
+  ["iname","iprice","iunit","istock","iicon"].forEach(i=>$(i).value=""); toast("Item jud gaya");
 };
 $("ilist").onclick=async e=>{
-  const t=e.target.dataset;
-  if(t.save){const v=parseFloat(document.querySelector(`[data-price="${t.save}"]`).value); if(isNaN(v)) return; await fs.updateDoc(fs.doc(db,"products",t.save),{price:v}); toast("Rate save ho gaya");}
-  if(t.stock) await fs.updateDoc(fs.doc(db,"products",t.stock),{inStock:window._prods[t.stock].inStock===false});
+  const b=e.target.closest("button"); if(!b) return;
+  const t=b.dataset;
+  if(t.save){
+    const card=b.closest(".card");
+    const price=parseFloat(card.querySelector("[data-price]").value);
+    const sv=card.querySelector("[data-stock]").value.trim(), stock=sv===""?null:parseInt(sv);
+    const ic=card.querySelector("[data-icon]").value.trim();
+    if(isNaN(price)||(stock!==null&&isNaN(stock))) return toast("Rate aur stock sahi daalo");
+    await fs.updateDoc(fs.doc(db,"products",t.save),{price,stock,icon:ic});
+    document.activeElement.blur(); renderItems(); toast("Save ho gaya");
+  }
+  if(t.stock){const p=PRODS.find(z=>z.id===t.stock); await fs.updateDoc(fs.doc(db,"products",t.stock),{inStock:p.inStock===false});}
   if(t.delp && confirm("Item hatao?")) await fs.deleteDoc(fs.doc(db,"products",t.delp));
 };
+$("ilist").addEventListener("focusout",()=>setTimeout(()=>{ if(!$("ilist").contains(document.activeElement)) renderItems(); },300));
+
+// ---- Customers ----
 $("addCust").onclick=async()=>{
   const p=tenDigit($("cphone").value), name=$("cname").value.trim(), address=$("caddr").value.trim();
   if(p.length!==10||!name) return toast("10 digit number aur naam daalo");
