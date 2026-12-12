@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<title>Kirana Store</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1f6b45">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="loginV" class="login">
+  <h2>Kirana Store</h2>
+  <p class="sub" style="margin-bottom:18px">Apna mobile number daalo aur order shuru karo.</p>
+  <input id="ph" type="tel" inputmode="numeric" maxlength="14" placeholder="10 digit mobile number">
+  <div id="lerr" class="err hide"></div>
+  <button class="full" id="loginBtn">Aage badho</button>
+</div>
+
+<div id="shopV" class="hide">
+  <header>
+    <div><h1>Kirana Store</h1><small id="hello"></small></div>
+    <button class="sm y" id="ordersBtn">Mere orders</button>
+  </header>
+  <main>
+    <input id="q" type="search" placeholder="Item dhundo">
+    <div id="list"></div>
+  </main>
+  <div class="bar hide" id="cartBar"><button id="cartBtn"><span id="cartCount"></span><span id="cartTotal"></span></button></div>
+</div>
+
+<div id="cartV" class="hide">
+  <header><h1>Aapki cart</h1><button class="sm y" id="backBtn">Wapas</button></header>
+  <main>
+    <div id="cartList"></div>
+    <div class="card">
+      <div class="row"><span class="sub">Total</span><span class="price" id="grand"></span></div>
+      <p class="sub" style="margin-top:6px" id="addr"></p>
+    </div>
+    <button class="full y" id="placeBtn" style="padding:15px;font-size:17px">Order karo</button>
+  </main>
+</div>
+
+<div id="doneV" class="hide">
+  <header><h1>Order ho gaya</h1></header>
+  <main>
+    <div class="card">
+      <p class="name" style="font-size:18px">Aapka order dukaan tak pahunch gaya.</p>
+      <p class="sub" style="margin-top:6px">Saaman taiyaar hote hi aapko message aayega.</p>
+    </div>
+    <button class="full" id="waBtn" style="margin-bottom:10px">WhatsApp pe bhi bhejo</button>
+    <button class="full sec" id="againBtn">Aur saaman lo</button>
+  </main>
+</div>
+
+<div id="ordersV" class="hide">
+  <header><h1>Mere orders</h1><button class="sm y" id="back2Btn">Wapas</button></header>
+  <main id="olist"></main>
+</div>
+
+<script type="module">
+import {db,fs,SHOP_WA,NTFY_TOPIC,esc,rs,tenDigit} from "./common.js";
+const $=id=>document.getElementById(id);
+let me=null, products=[], cart={}, lastMsg="", unsubO=null;
+
+const views=["loginV","shopV","cartV","doneV","ordersV"];
+const show=v=>views.forEach(x=>$(x).classList.toggle("hide",x!==v));
+
+// ---- Login ----
+async function login(phone){
+  const snap=await fs.getDoc(fs.doc(db,"customers",phone));
+  if(!snap.exists()) return false;
+  me={phone,...snap.data()};
+  localStorage.setItem("phone",phone);
+  $("hello").textContent="Namaste, "+me.name;
+  startShop();
+  return true;
+}
+$("loginBtn").onclick=async()=>{
+  const p=tenDigit($("ph").value), e=$("lerr");
+  e.classList.add("hide");
+  if(p.length!==10){e.textContent="10 digit ka sahi number daalo.";e.classList.remove("hide");return;}
+  $("loginBtn").textContent="Dekh rahe hain...";
+  try{
+    if(!await login(p)){e.textContent="Ye number dukaan me registered nahi hai. Dukaan se sampark karo.";e.classList.remove("hide");}
+  }catch(x){e.textContent="Internet check karo aur dobara try karo.";e.classList.remove("hide");}
+  $("loginBtn").textContent="Aage badho";
+};
+const saved=localStorage.getItem("phone");
+if(saved) login(saved).catch(()=>show("loginV")); else show("loginV");
+
+// ---- Shop ----
+function startShop(){
+  show("shopV");
+  fs.onSnapshot(fs.collection(db,"products"),s=>{
+    products=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
+    renderList();
+  });
+}
+function renderList(){
+  const q=$("q").value.trim().toLowerCase();
+  const rows=products.filter(p=>p.name.toLowerCase().includes(q));
+  $("list").innerHTML=rows.length?rows.map(p=>{
+    const n=cart[p.id]||0, out=p.inStock===false;
+    return `<div class="card row ${out?"out":""}">
+      <div><div class="name">${esc(p.name)}</div><div class="sub"><span class="price">${rs(p.price)}</span> / ${esc(p.unit)}${out?" · Khatam":""}</div></div>
+      ${out?"":`<div class="qty">${n?`<button data-m="${p.id}">−</button><b>${n}</b>`:""}<button data-p="${p.id}">+</button></div>`}
+    </div>`}).join(""):`<div class="empty">Abhi koi item nahi mila.</div>`;
+  const cnt=Object.values(cart).reduce((a,b)=>a+b,0);
+  const tot=products.reduce((a,p)=>a+(cart[p.id]||0)*p.price,0);
+  $("cartBar").classList.toggle("hide",!cnt);
+  $("cartCount").textContent=cnt+" item";
+  $("cartTotal").textContent="Cart dekho  "+rs(tot);
+}
+$("q").oninput=renderList;
+$("list").onclick=e=>{
+  const p=e.target.dataset.p, m=e.target.dataset.m;
+  if(p) cart[p]=(cart[p]||0)+1;
+  if(m){cart[m]=(cart[m]||0)-1; if(cart[m]<=0) delete cart[m];}
+  if(p||m) renderList();
+};
+
+// ---- Cart ----
+function cartItems(){return products.filter(p=>cart[p.id]).map(p=>({name:p.name,unit:p.unit,price:p.price,qty:cart[p.id]}));}
+$("cartBtn").onclick=()=>{renderCart();show("cartV");};
+$("backBtn").onclick=()=>show("shopV");
+function renderCart(){
+  const items=cartItems(), tot=items.reduce((a,i)=>a+i.qty*i.price,0);
+  $("cartList").innerHTML=items.map(i=>`<div class="card row"><div><div class="name">${esc(i.name)}</div><div class="sub">${i.qty} × ${rs(i.price)} / ${esc(i.unit)}</div></div><div class="price">${rs(i.qty*i.price)}</div></div>`).join("");
+  $("grand").textContent=rs(tot);
+  $("addr").textContent="Pata: "+(me.address||"-");
+}
+$("placeBtn").onclick=async()=>{
+  const items=cartItems(); if(!items.length) return;
+  const total=items.reduce((a,i)=>a+i.qty*i.price,0);
+  $("placeBtn").disabled=true; $("placeBtn").textContent="Order bhej rahe hain...";
+  try{
+    await fs.addDoc(fs.collection(db,"orders"),{phone:me.phone,name:me.name,address:me.address||"",items,total,status:"new",createdAt:fs.serverTimestamp()});
+    const lines=items.map(i=>`• ${i.name} - ${i.qty} ${i.unit} = ${rs(i.qty*i.price)}`).join("\n");
+    lastMsg=`Naya order\nNaam: ${me.name}\nMobile: ${me.phone}\n\n${lines}\n\nTotal: ${rs(total)}`;
+    fetch("https://ntfy.sh/"+NTFY_TOPIC,{method:"POST",body:`${me.name} ka order - ${rs(total)}\n${lines}`}).catch(()=>{});
+    cart={}; renderList(); show("doneV");
+  }catch(x){alert("Order nahi gaya. Internet check karke dobara dabao.");}
+  $("placeBtn").disabled=false; $("placeBtn").textContent="Order karo";
+};
+$("waBtn").onclick=()=>window.open(`https://wa.me/${SHOP_WA}?text=${encodeURIComponent(lastMsg)}`,"_blank");
+$("againBtn").onclick=()=>show("shopV");
+
+// ---- My orders ----
+$("ordersBtn").onclick=()=>{
+  show("ordersV");
+  if(unsubO) unsubO();
+  unsubO=fs.onSnapshot(fs.query(fs.collection(db,"orders"),fs.where("phone","==",me.phone)),s=>{
+    const rows=s.docs.map(d=>d.data()).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
+    const T={new:["Taiyaar ho raha hai","t-new"],ready:["Taiyaar hai, store se le jao","t-ready"],done:["Mil gaya","t-done"]};
+    $("olist").innerHTML=rows.length?rows.map(o=>{
+      const t=T[o.status]||T.new, d=o.createdAt?new Date(o.createdAt.seconds*1000).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}):"";
+      return `<div class="card"><div class="row"><span class="tag ${t[1]}">${t[0]}</span><span class="sub">${d}</span></div>
+      <div class="items">${o.items.map(i=>`${esc(i.name)} × ${i.qty}`).join("<br>")}</div><div class="price">${rs(o.total)}</div></div>`}).join(""):`<div class="empty">Abhi koi order nahi.</div>`;
+  });
+};
+$("back2Btn").onclick=()=>show("shopV");
+</script>
+</body>
+</html>

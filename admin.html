@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<title>Dukaan Admin</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1f6b45">
+<link rel="manifest" href="manifest-admin.json">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="pinV" class="login">
+  <h2>Dukaan Admin</h2>
+  <p class="sub" style="margin-bottom:18px">PIN daalo.</p>
+  <input id="pin" type="password" inputmode="numeric" placeholder="PIN">
+  <div id="perr" class="err hide">Galat PIN.</div>
+  <button class="full" id="pinBtn">Kholo</button>
+</div>
+
+<div id="adminV" class="hide">
+  <header><div><h1>Dukaan Admin</h1><small id="cnt"></small></div><button class="sm y" id="soundBtn">Awaaz chalu karo</button></header>
+  <main>
+    <div class="tabs">
+      <button data-t="orders" class="on">Orders</button>
+      <button data-t="items">Items</button>
+      <button data-t="custs">Customers</button>
+    </div>
+
+    <section id="orders"></section>
+
+    <section id="items" class="hide">
+      <div class="card">
+        <input id="iname" placeholder="Item ka naam (jaise Aata)">
+        <div class="row" style="gap:8px"><input id="iprice" type="number" inputmode="decimal" placeholder="Rate ₹"><input id="iunit" placeholder="Unit (kg, packet)"></div>
+        <button class="full" id="addItem">Item jodo</button>
+      </div>
+      <div id="ilist"></div>
+    </section>
+
+    <section id="custs" class="hide">
+      <div class="card">
+        <input id="cphone" type="tel" inputmode="numeric" placeholder="Mobile number (10 digit)">
+        <input id="cname" placeholder="Naam">
+        <input id="caddr" placeholder="Pata">
+        <button class="full" id="addCust">Customer jodo</button>
+      </div>
+      <div id="clist"></div>
+    </section>
+  </main>
+</div>
+
+<script type="module">
+import {db,fs,ADMIN_PIN,NTFY_TOPIC,esc,rs,tenDigit} from "./common.js";
+const $=id=>document.getElementById(id);
+const toast=m=>{const t=document.createElement("div");t.className="toast";t.textContent=m;document.body.appendChild(t);setTimeout(()=>t.remove(),2500);};
+
+// ---- PIN ----
+function enter(){ $("pinV").classList.add("hide"); $("adminV").classList.remove("hide"); start(); }
+$("pinBtn").onclick=()=>{ if($("pin").value===ADMIN_PIN){localStorage.setItem("adm","1");enter();} else $("perr").classList.remove("hide"); };
+if(localStorage.getItem("adm")==="1") enter();
+
+// ---- Tabs ----
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on",x===b));
+  ["orders","items","custs"].forEach(t=>$(t).classList.toggle("hide",t!==b.dataset.t));
+});
+
+// ---- Sound ----
+let ctx=null;
+$("soundBtn").onclick=()=>{ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();beep();$("soundBtn").textContent="Awaaz chalu hai";};
+function beep(){ if(!ctx) return; [0,.25,.5].forEach(d=>{const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=880;o.connect(g);g.connect(ctx.destination);g.gain.setValueAtTime(.3,ctx.currentTime+d);o.start(ctx.currentTime+d);o.stop(ctx.currentTime+d+.15);}); }
+
+function start(){
+  // Orders
+  let first=true;
+  fs.onSnapshot(fs.collection(db,"orders"),s=>{
+    if(!first) s.docChanges().forEach(c=>{ if(c.type==="added"&&!c.doc.metadata.hasPendingWrites){beep();toast("Naya order aaya!");} });
+    first=false;
+    const rank={new:0,ready:1,done:2};
+    const rows=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(rank[a.status]-rank[b.status])||((b.createdAt?.seconds||0)-(a.createdAt?.seconds||0)));
+    $("cnt").textContent=rows.filter(r=>r.status==="new").length+" naye order";
+    $("orders").innerHTML=rows.length?rows.map(o=>{
+      const T={new:["Naya","t-new"],ready:["Ready","t-ready"],done:["Ho gaya","t-done"]}[o.status]||["Naya","t-new"];
+      const d=o.createdAt?new Date(o.createdAt.seconds*1000).toLocaleString("en-IN",{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"}):"";
+      return `<div class="card"><div class="row"><span class="tag ${T[1]}">${T[0]}</span><span class="sub">${d}</span></div>
+        <div class="name" style="margin-top:8px">${esc(o.name)} · ${esc(o.phone)}</div>
+        <div class="sub">${esc(o.address)}</div>
+        <div class="items">${o.items.map(i=>`${esc(i.name)} — ${i.qty} ${esc(i.unit)}`).join("<br>")}</div>
+        <div class="price">${rs(o.total)}</div>
+        <div class="btns">
+          ${o.status==="new"?`<button data-ready="${o.id}">Ready — customer ko batao</button>`:""}
+          ${o.status==="ready"?`<button class="sec" data-ready="${o.id}">Message dobara bhejo</button><button data-done="${o.id}">Customer le gaya</button>`:""}
+          ${o.status!=="done"?"":`<button class="red sm" data-del="${o.id}">Hatao</button>`}
+        </div></div>`}).join(""):`<div class="empty">Abhi koi order nahi aaya.</div>`;
+    window._orders=Object.fromEntries(rows.map(r=>[r.id,r]));
+  });
+  // Products
+  fs.onSnapshot(fs.collection(db,"products"),s=>{
+    const rows=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
+    $("ilist").innerHTML=rows.length?rows.map(p=>`<div class="card ${p.inStock===false?"out":""}">
+      <div class="row"><div class="name">${esc(p.name)}</div><div class="sub">per ${esc(p.unit)}</div></div>
+      <div class="row" style="margin-top:8px;gap:8px">
+        <input type="number" inputmode="decimal" value="${p.price}" data-price="${p.id}" style="margin:0">
+        <button class="sm" data-save="${p.id}">Rate save</button>
+        <button class="sm sec" data-stock="${p.id}">${p.inStock===false?"Stock me karo":"Khatam karo"}</button>
+        <button class="sm red" data-delp="${p.id}">✕</button>
+      </div></div>`).join(""):`<div class="empty">Pehla item jodo.</div>`;
+    window._prods=Object.fromEntries(rows.map(r=>[r.id,r]));
+  });
+  // Customers
+  fs.onSnapshot(fs.collection(db,"customers"),s=>{
+    const rows=s.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
+    $("clist").innerHTML=rows.length?rows.map(c=>`<div class="card row"><div><div class="name">${esc(c.name)}</div><div class="sub">${esc(c.id)} · ${esc(c.address||"")}</div></div><button class="sm red" data-delc="${c.id}">✕</button></div>`).join(""):`<div class="empty">Pehla customer jodo.</div>`;
+  });
+}
+
+// ---- Actions ----
+$("orders").onclick=async e=>{
+  const r=e.target.dataset.ready, d=e.target.dataset.done, x=e.target.dataset.del;
+  if(r){
+    const o=window._orders[r];
+    await fs.updateDoc(fs.doc(db,"orders",r),{status:"ready"});
+    const msg=`Namaste ${o.name}, aapka saaman taiyaar hai. Kripya store se collect kar lein. Total: ${rs(o.total)}`;
+    window.open(`https://wa.me/91${tenDigit(o.phone)}?text=${encodeURIComponent(msg)}`,"_blank");
+  }
+  if(d) await fs.updateDoc(fs.doc(db,"orders",d),{status:"done"});
+  if(x && confirm("Ye order hatao?")) await fs.deleteDoc(fs.doc(db,"orders",x));
+};
+$("addItem").onclick=async()=>{
+  const name=$("iname").value.trim(), price=parseFloat($("iprice").value), unit=$("iunit").value.trim()||"piece";
+  if(!name||isNaN(price)) return toast("Naam aur rate daalo");
+  await fs.addDoc(fs.collection(db,"products"),{name,price,unit,inStock:true});
+  $("iname").value=$("iprice").value=$("iunit").value=""; toast("Item jud gaya");
+};
+$("ilist").onclick=async e=>{
+  const t=e.target.dataset;
+  if(t.save){const v=parseFloat(document.querySelector(`[data-price="${t.save}"]`).value); if(isNaN(v)) return; await fs.updateDoc(fs.doc(db,"products",t.save),{price:v}); toast("Rate save ho gaya");}
+  if(t.stock) await fs.updateDoc(fs.doc(db,"products",t.stock),{inStock:window._prods[t.stock].inStock===false});
+  if(t.delp && confirm("Item hatao?")) await fs.deleteDoc(fs.doc(db,"products",t.delp));
+};
+$("addCust").onclick=async()=>{
+  const p=tenDigit($("cphone").value), name=$("cname").value.trim(), address=$("caddr").value.trim();
+  if(p.length!==10||!name) return toast("10 digit number aur naam daalo");
+  await fs.setDoc(fs.doc(db,"customers",p),{name,address});
+  $("cphone").value=$("cname").value=$("caddr").value=""; toast("Customer jud gaya");
+};
+$("clist").onclick=async e=>{const c=e.target.dataset.delc; if(c&&confirm("Customer hatao?")) await fs.deleteDoc(fs.doc(db,"customers",c));};
+</script>
+</body>
+</html>
